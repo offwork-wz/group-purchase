@@ -33,7 +33,7 @@ public class OrderCancelledEventListener {
     @KafkaListener(topics = OrderCancelledEvent.TOPIC, groupId = "groupbuy-service-group")
     public void onOrderCancelledEvent(OrderCancelledEvent event) throws Exception {
         log.info("[groupbuy-service] 주문 취소 이벤트 수신: participationId={}", event.participationId());
-        participationService.failParticipation(event.participationId());
+        participationService.cancelParticipation(event.participationId());
     }
 
     @DltHandler
