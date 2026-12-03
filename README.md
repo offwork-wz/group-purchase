@@ -2,6 +2,80 @@
 
 Apache Kafka와 Spring Boot 기반의 이벤트 주도 공동구매 시스템입니다.
 
+## Backend MVP
+
+현재 범위는 **목표 달성형 공동구매 + 모의 결제 + 비동기 구매 조회**입니다.
+실제 인증·PG 결제·자동 만료/미성사 보상·외부 운영 배포는 포함하지 않습니다.
+이번 MVP 보강은 사용자 요청으로 **빌드·실행·회귀 테스트를 수행하지 않았습니다.**
+아래 기존 날짜별 검증 결과는 이전 커밋에서 수행한 기록이며 이번 변경의 검증을 뜻하지 않습니다.
+
+### 한 번에 실행
+
+```powershell
+docker compose -f compose.mvp.yml up --build -d
+docker compose -f compose.mvp.yml ps
+docker compose -f compose.mvp.yml logs --tail=100 groupbuy-service inventory-service
+```
+
+Docker가 설치되어 있어야 합니다. 이미지 빌드에는 의존성 다운로드가 필요하며 테스트는 제외합니다.
+기존 `docker-compose.yml`의 개발용 DB·브로커와 다른 `groupbuy-mvp` 프로젝트/볼륨을 사용합니다.
+기존 로컬 앱이 8081/8082를 사용한다면 먼저 중지하세요. 기존 DB를 삭제하거나 임의 baseline하지 않습니다.
+
+| 구성 | MVP 주소 |
+| --- | --- |
+| groupbuy API | `http://localhost:8081` |
+| inventory 상태 API | `http://localhost:8082` |
+| Kafka UI | `http://localhost:18989` |
+| Kafka 외부 접속 | `localhost:19094` |
+| groupbuy / inventory DB | `localhost:15433` / `localhost:15434` |
+
+앱과 DB는 준비 상태 확인 후 기동합니다. `/ops/health`는 앱/DB 접속 확인용이며 Kafka 또는 전체 구매
+흐름의 정상 동작까지 보증하지 않습니다. 종료는 `docker compose -f compose.mvp.yml down`으로 하며
+볼륨은 유지합니다. `down -v`는 데이터를 삭제하므로 초기화가 필요하다고 명확히 판단한 경우에만 사용하세요.
+
+### 구매 흐름과 응답 계약
+
+[mvp-requests.http](mvp-requests.http)를 위에서부터 실행하세요. 시작/종료 시각을 실행 시점에 맞춰
+수정해야 하며 Compose 앱의 시간대는 `Asia/Seoul`입니다. 로컬 JAR 실행 시에도 같은 시간대를 사용하세요.
+
+1. `POST /products`: 응답의 실제 `productId`를 사용합니다. 요청의 임의 productId로 상품을 찾지 않습니다.
+2. `POST /groupbuy`: **201 JSON**으로 `groupbuyId`와 상태를 반환합니다.
+3. `POST /groupbuy/{id}/open`: JSON으로 최신 상태를 반환합니다.
+4. `POST /groupbuy/{id}/participate`: **202 JSON**과 `Location` 헤더로 참여 ID를 반환합니다.
+5. `GET /participations/{id}` 또는 `GET /participations/{id}/purchase`를 반복 조회합니다.
+
+기존 문자열 생성/오픈/참여 응답을 JSON으로 변경했으므로 이를 파싱하던 클라이언트는 수정해야 합니다.
+참여 응답은 접수 결과이며 결제 완료가 아닙니다. 구매 조회의 `order`/`payment`가 null이면 아직
+생성되지 않은 상태입니다. REQUESTED라면 기다려 다시 조회하고, FAILED와 주문 없음은 차감 실패일 수 있습니다.
+구매 조회는 groupbuy 서비스 자신의 DB에서 읽기 전용 스냅샷을 조합하며 inventory DB를 직접 읽지 않습니다.
+
+- `user-ok`: 모의 결제 성공 → 주문 `PAID`.
+- `user-fail`: 모의 결제 실패 → 주문 `CANCELLED`, 참여 `FAILED`, 비동기 재고 복구.
+- 재고 부족: 참여 `FAILED`, 주문/결제 미생성.
+- 주문 취소 상태만으로 재고 복구 완료를 뜻하지 않습니다. inventory의 `/ops/inventory/{productId}`에서 확인합니다.
+
+### MVP 정합성 및 운영 확인
+
+결제 생성은 주문 ID 유일성 제약과 원자적 INSERT로 중복을 무시하며, 같은 주문은 행 잠금 후 최초
+결제 결과를 재발행합니다. 주문 상태는 `CREATED → PAID/CANCELLED`만 허용하고 완료 상태를 뒤집지 않습니다.
+지연된 재고 실패 이벤트는 SUCCESS 참여를 덮어쓰지 않으며 실제 주문 취소 보상만 SUCCESS를 FAILED로 바꿉니다.
+
+양쪽 서비스의 `GET /ops/summary`에서 `pending_outbox`, `published_outbox`, `failed_events` 개수를 봅니다.
+이력 상세와 Kafka lag는 아래 Compose 명령 및 Kafka UI로 확인할 수 있습니다.
+
+```powershell
+docker compose -f compose.mvp.yml exec groupbuy-db psql -U groupbuy -d groupbuy -c "SELECT outbox_id,topic,attempts,next_attempt_at,last_error FROM tb_outbox_event WHERE status='PENDING' ORDER BY created_at LIMIT 20;"
+docker compose -f compose.mvp.yml exec inventory-db psql -U inventory -d inventory -c "SELECT topic,error_message,created_at FROM tb_failed_event ORDER BY created_at DESC LIMIT 20;"
+```
+
+이 구성은 인증 없는 로컬 개발용이며 포트는 loopback에만 노출합니다. 외부 운영망에 공개하지 마세요.
+공동구매 생성 시 상품 존재 여부를 확인하고, 시작 전/마감 후 신규 접수를 차단합니다. 단, 마감 전
+접수된 참여는 처리 완료 시각과 무관하게 기존 정책대로 확정할 수 있습니다.
+**목표 미달 자동 종료·예약 재고 해제는 제외**되어, 미달 참여의 예약 재고가 남을 수 있습니다.
+따라서 자동 만료를 포함한 일반 상용 공동구매 기능 전체가 완성됐다는 의미는 아닙니다.
+
+후속 검증·고도화·학습 계획은 [MVP 이후 고도화 학습 목록](docs/MVP이후_고도화_학습목록.txt)에 정리했습니다.
+
 공동구매 참여, 재고 차감, 주문 생성, 결제와 취소 보상을 비동기 이벤트로 연결합니다. 서비스별 데이터베이스를 분리하고 Choreography Saga 방식으로 서비스 간 결합도를 낮추면서 최종적 일관성을 관리하는 학습 프로젝트입니다.
 
 ## System Architecture
