@@ -8,6 +8,7 @@ import inventory_service.global.error.ErrorCode
 import inventory_service.repository.InventoryRepository
 import inventory_service.repository.StockRestoreHistoryRepository
 import inventory_service.repository.StockDeductionHistoryRepository
+import inventory_service.outbox.StockDeductionOutboxWriter
 import io.github.oshai.kotlinlogging.KotlinLogging
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -17,7 +18,8 @@ import java.util.UUID
 class InventoryService(
     private val inventoryRepository: InventoryRepository,
     private val stockRestoreHistoryRepository: StockRestoreHistoryRepository,
-    private val stockDeductionHistoryRepository: StockDeductionHistoryRepository
+    private val stockDeductionHistoryRepository: StockDeductionHistoryRepository,
+    private val stockDeductionOutboxWriter: StockDeductionOutboxWriter
 ) {
     private val log = KotlinLogging.logger {}
 
@@ -49,12 +51,12 @@ class InventoryService(
             } else {
                 log.info { "이미 처리한 재고 차감 결과 재사용. participationId=$participationId, status=${history.status}" }
             }
-            return history
+            return enqueueResult(history)
         }
 
         if (quantity <= 0) {
             history.fail(ErrorCode.INVALID_QUANTITY)
-            return history
+            return enqueueResult(history)
         }
 
         val inventory = inventoryRepository.findByProductIdWithLock(productId)
@@ -65,6 +67,11 @@ class InventoryService(
             inventory.decrease(quantity)
             history.succeed()
         }
+        return enqueueResult(history)
+    }
+
+    private fun enqueueResult(history: StockDeductionHistory): StockDeductionHistory {
+        stockDeductionOutboxWriter.enqueue(history)
         return history
     }
 
