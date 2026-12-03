@@ -97,7 +97,7 @@ Kafka 성공 응답을 받은 후 `PUBLISHED`로 변경합니다. 앱 인스턴�
 `outbox.publisher.enabled=false`로 발행기만 중지할 수 있습니다.
 
 이번 적용 범위는 groupbuy의 상품 생성, 참여 요청, 공동구매 확정, 주문 생성,
-결제 완료, 주문 취소 이벤트입니다. inventory의 결과 발행은 아직 Outbox 대상이 아닙니다.
+결제 완료, 주문 취소 이벤트입니다. inventory의 결과 발행은 아래의 별도 Outbox를 사용합니다.
 발행 완료 기록은 자동 삭제하지 않으며 보존/정리 정책과 적체 모니터링은 후속 과제입니다.
 
 Kafka 전송 성공 후 DB 완료 기록 전에 장애가 발생하면 중복 발행될 수 있으므로
@@ -109,6 +109,30 @@ Kafka 전송 성공 후 DB 완료 기록 전에 장애가 발생하면 중복 �
 복구한 1건과 앱 두 개가 함께 처리한 30건을 합쳐 이벤트 31건이 모두 발행됐고,
 발행 로그 중복 ID는 0건이며 Kafka 토픽 오프셋 증가량도 31건이었습니다. 검증은 상품 생성 이벤트 중심이며
 전송 성공과 DB 커밋 사이의 프로세스 장애 주입은 미실시입니다.
+
+### inventory Transactional Outbox
+
+inventory-service는 Flyway V6의 `tb_outbox_event`를 서비스 전용 DB에 생성합니다.
+참여 요청 처리 시 재고 차감, 차감 성공·실패 결과, 결과 이벤트 Outbox를 같은 트랜잭션으로
+저장합니다. 직렬화나 Outbox 저장에 실패하면 재고와 차감 이력도 롤백됩니다.
+리스너는 Kafka에 직접 결과를 전송하지 않으며, 발행기는 groupbuy와 같은 폴링·행 잠금·
+응답 확인·실패 지연 재시도 방식을 사용합니다. 새 공용 라이브러리나 서비스 간 DB 참조는 없습니다.
+
+기존 정책대로 중복 참여 요청도 최초 결과를 재발행합니다. 요청마다 새 Outbox 행을 만들되
+payload의 결과 eventId·시각·상품·수량은 최초 저장값을 유지합니다. 따라서 같은 eventId가
+여러 Outbox 행에 있을 수 있으며, Outbox ID와 도메인 이벤트 ID는 구분됩니다.
+내용 불일치 시 WARN 로그를 남기며, 재고 보충 후에도 최초 실패 결과는 바뀌지 않습니다.
+
+2026-12-03 검증 DB의 V5 → V6와 JPA validate, 결과 발행 불가 시 PENDING 보존,
+재시작 후 복구, Outbox 저장 실패 시 차감 롤백 및 재처리 성공을 확인했습니다.
+복구 5건과 두 인스턴스가 처리한 추가 32건을 합친 37건이 모두 발행됐으며,
+발행 로그는 A 17건/B 20건, 중복 Outbox ID는 0건이었습니다. Kafka 결과 토픽 증가량도
+성공 34건·실패 3건으로 일치했고, 중복 요청의 결과 JSON도 동일함을 직접 소비해 확인했습니다.
+
+이번 검증은 inventory 경로 중심이며 전체 구매 종단 회귀와 전송 성공 직후의 프로세스
+강제 종료는 미실시입니다. 중복 발행·순서 변경 가능성, 이력 보존 및 적체 모니터링 과제는
+groupbuy Outbox와 같습니다. 도입 전 차감 결과를 자동으로 Outbox에 보충하지는 않습니다.
+공통 Kafka 발행 장애는 Retry/DLT 토픽 전송에도 영향을 줄 수 있어 별도 운영 대응이 필요합니다.
 
 ### Non-blocking Retry와 DLT
 
@@ -177,8 +201,8 @@ inventory-service는 Flyway V5의 `stock_deduction_history.participation_id` PK�
 실제 병렬 처리와 프로세스 장애 주입 검증은 미실시입니다.
 
 도입 이전 차감은 이력이 없으므로 과거 요청 재전달을 보호하지 못합니다. 이력 삭제 시
-중복 방지 근거도 사라집니다. 결과 저장 후 Kafka 발행 사이의 장애와 비동기 발행 실패는
-아직 자동 복구하지 않으며 후속 Transactional Outbox 작업 대상입니다.
+중복 방지 근거도 사라집니다. 현재 결과 저장 후 Kafka 발행은 inventory Outbox로 복구합니다.
+단, Outbox 도입 이전의 미발행 결과는 자동 보충하지 않습니다.
 
 ### Schema Management
 
@@ -301,7 +325,7 @@ cd ..\inventory-service
 
 ## Roadmap
 
-- inventory-service의 결과 발행에 Transactional Outbox 적용
+- Outbox 전송 성공과 DB 완료 기록 사이의 프로세스 장애 주입 검증
 - Outbox 적체 모니터링과 발행 완료 이력 보존/정리 정책
 - 이벤트 ID 기반 소비 멱등성 보장
 - Retry/DLT lag 및 실패 이벤트 운영 모니터링
