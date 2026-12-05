@@ -33,6 +33,10 @@ Docker가 설치되어 있어야 합니다. 이미지 빌드에는 의존성 다
 흐름의 정상 동작까지 보증하지 않습니다. 종료는 `docker compose -f compose.mvp.yml down`으로 하며
 볼륨은 유지합니다. `down -v`는 데이터를 삭제하므로 초기화가 필요하다고 명확히 판단한 경우에만 사용하세요.
 
+두 Compose 구성 모두 Kafka의 `KAFKA_LOG_DIRS`를 `/var/lib/kafka/data`로 명시해 실제 메시지
+저장 경로와 `kafka_data` 볼륨 경로를 일치시킵니다. 기존 컨테이너가 다른 경로에 저장한 데이터는
+설정 변경만으로 이관되지 않습니다. 보존할 메시지가 있다면 컨테이너 제거·재생성 전에 이관해야 합니다.
+
 ### 구매 흐름과 응답 계약
 
 [mvp-requests.http](mvp-requests.http)를 위에서부터 실행하세요. 시작/종료 시각을 실행 시점에 맞춰
