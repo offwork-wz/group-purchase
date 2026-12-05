@@ -83,7 +83,7 @@ public class Groupbuy extends BaseEntity {
           throw new BusinessException(ErrorCode.INTERNAL_ERROR); 
       }
       
-      if (startAt.isAfter(endAt)) {
+      if (!startAt.isBefore(endAt)) {
           throw new BusinessException(ErrorCode.GROUPBUY_STARTAT_INVALID);
       }
       

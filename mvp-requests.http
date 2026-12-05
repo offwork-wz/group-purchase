@@ -1,0 +1,68 @@
+# VS Code REST Client용 수동 요청 모음. 이번 변경에서는 실행하지 않았다.
+# 시작/종료 시각을 실제 현재 시각 기준으로 바꾼 후 사용한다 (Compose 앱 시간대: Asia/Seoul).
+@base = http://localhost:8081
+@inventory = http://localhost:8082
+@startAt = 2026-12-03T00:00:00
+@endAt = 2026-12-04T23:59:59
+
+### 1. 상품 생성. 반복 실행은 새 UUID가 생성된다.
+# @name product
+POST {{base}}/products
+Content-Type: application/json
+
+{"name":"MVP 샘플 상품","price":1000,"initialStock":5}
+
+### 2. 상품 응답의 실제 productId를 사용한다.
+# @name groupbuy
+POST {{base}}/groupbuy
+Content-Type: application/json
+
+{
+  "productId":"{{product.response.body.$.productId}}",
+  "targetQuantity":2,
+  "startAt":"{{startAt}}",
+  "endAt":"{{endAt}}"
+}
+
+### 3. OPEN
+POST {{base}}/groupbuy/{{groupbuy.response.body.$.groupbuyId}}/open
+
+### 4. 정상 결제 참여: 202는 접수 성공이며 결제 완료가 아니다.
+# @name ok
+POST {{base}}/groupbuy/{{groupbuy.response.body.$.groupbuyId}}/participate
+Content-Type: application/json
+
+{"productId":"{{product.response.body.$.productId}}","userId":"user-ok","quantity":1}
+
+### 5. 결제 실패 참여. 목표 2 달성 후 양쪽 주문/결제가 진행된다.
+# @name fail
+POST {{base}}/groupbuy/{{groupbuy.response.body.$.groupbuyId}}/participate
+Content-Type: application/json
+
+{"productId":"{{product.response.body.$.productId}}","userId":"user-fail","quantity":1}
+
+### 6. 잠시 후 반복 조회: order PAID, payment SUCCESS 예상.
+GET {{base}}/participations/{{ok.response.body.$.participationId}}/purchase
+
+### 7. 잠시 후 반복 조회: participation FAILED, order CANCELLED, payment FAILED 예상.
+GET {{base}}/participations/{{fail.response.body.$.participationId}}/purchase
+
+### 8. 비동기 복구가 끝나면 재고 4 예상. 주문 취소 응답만으로 복구 완료를 뜻하지 않는다.
+GET {{inventory}}/ops/inventory/{{product.response.body.$.productId}}
+
+### 9. 목표 달성 후 신규 접수는 400 예상.
+POST {{base}}/groupbuy/{{groupbuy.response.body.$.groupbuyId}}/participate
+Content-Type: application/json
+
+{"productId":"{{product.response.body.$.productId}}","userId":"late-user","quantity":1}
+
+### 10. 양쪽 Outbox 미발행/실패 이벤트 개수 확인.
+GET {{base}}/ops/summary
+
+###
+GET {{inventory}}/ops/summary
+
+### 11. 재고 부족은 새 상품/공동구매로 별도 실행한다.
+# 상품 재고를 1, 공동구매 목표를 3으로 설정하고 수량 2 참여를 접수한다.
+# participation FAILED, order/payment null, 재고 1 유지가 예상된다.
+# null은 아직 생성되지 않았다는 뜻이며 REQUESTED 단계에서는 잠시 기다려 재조회한다.

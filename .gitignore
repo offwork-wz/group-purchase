@@ -1,5 +1,6 @@
 ### docs ###
-docs/
+docs/*
+!docs/MVP이후_고도화_학습목록.txt
 
 ### logs ###
 log.txt

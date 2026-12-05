@@ -8,6 +8,7 @@ import groupbuy_service.groupbuy.event.GroupbuyConfirmedEvent;
 import groupbuy_service.groupbuy.repository.GroupbuyRepository;
 import groupbuy_service.participation.domain.Participation;
 import groupbuy_service.participation.domain.ParticipationRequest;
+import groupbuy_service.participation.domain.ParticipationResponse;
 import groupbuy_service.participation.domain.ParticipationStatus;
 import groupbuy_service.participation.event.ParticipationRequestedEvent;
 import groupbuy_service.participation.repository.ParticipationRepository;
@@ -16,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.time.LocalDateTime;
 
 @Slf4j
 @Service
@@ -28,7 +30,7 @@ public class ParticipationServiceImpl implements ParticipationService {
 
     @Transactional
     @Override
-    public void participate(String groupbuyId, ParticipationRequest request) {
+    public ParticipationResponse participate(String groupbuyId, ParticipationRequest request) {
         Groupbuy groupbuy = groupbuyRepository.findByIdWithLock(groupbuyId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.GROUPBUY_NOT_FOUND));
 
@@ -42,6 +44,10 @@ public class ParticipationServiceImpl implements ParticipationService {
         if (groupbuy.getStatus() != GroupbuyStatus.OPEN) {
             throw new BusinessException(ErrorCode.PARTICIPATION_NOT_AVAILABLE);
         }
+        LocalDateTime now = LocalDateTime.now();
+        if (now.isBefore(groupbuy.getStartAt()) || !now.isBefore(groupbuy.getEndAt())) {
+            throw new BusinessException(ErrorCode.PARTICIPATION_DATE_EXPIRED);
+        }
 
         Participation participation = Participation.builder()
                 .groupbuyId(groupbuyId)
@@ -54,13 +60,14 @@ public class ParticipationServiceImpl implements ParticipationService {
 
         eventPublisher.publishEvent(ParticipationRequestedEvent.from(savedParticipation));
         log.info("참여 요청 이벤트 발행 예약(커밋 후 전송): participationId={}", savedParticipation.getParticipationId());
+        return ParticipationResponse.from(savedParticipation);
     }
 
     @Transactional
     @Override
     public void confirmParticipation(String participationId) {
         Participation participation = participationRepository.findByIdWithLock(participationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR));
+                .orElseThrow(() -> new BusinessException(ErrorCode.PARTICIPATION_NOT_FOUND));
 
         if (participation.getStatus() != ParticipationStatus.REQUESTED) {
             log.info("이미 처리된 참여 요청입니다. participationId={}, status={}", participationId, participation.getStatus());
@@ -91,10 +98,23 @@ public class ParticipationServiceImpl implements ParticipationService {
     @Transactional
     @Override
     public void failParticipation(String participationId) {
-        Participation participation = participationRepository.findById(participationId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.INTERNAL_ERROR));
-        
+        Participation participation = participationRepository.findByIdWithLock(participationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PARTICIPATION_NOT_FOUND));
+        if (participation.getStatus() != ParticipationStatus.REQUESTED) {
+            return;
+        }
         participation.updateStatus(ParticipationStatus.FAILED);
         log.info("참여 실패 처리 완료: participationId={}", participationId);
+    }
+
+    @Transactional
+    @Override
+    public void cancelParticipation(String participationId) {
+        Participation participation = participationRepository.findByIdWithLock(participationId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.PARTICIPATION_NOT_FOUND));
+        // 주문 취소는 이미 확정된 참여를 실패로 바꾸는 보상이다.
+        if (participation.getStatus() == ParticipationStatus.SUCCESS) {
+            participation.updateStatus(ParticipationStatus.FAILED);
+        }
     }
 }

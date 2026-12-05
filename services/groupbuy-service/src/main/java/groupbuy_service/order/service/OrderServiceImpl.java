@@ -85,8 +85,13 @@ public class OrderServiceImpl implements OrderService{
     @Override
     @Transactional
     public void cancelOrder(String orderId) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdWithLock(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+
+        if (order.getStatus() != OrderStatus.CREATED) {
+            log.info("주문 취소 중복/충돌 무시: orderId={}, status={}", orderId, order.getStatus());
+            return;
+        }
 
         order.updateStatus(OrderStatus.CANCELLED);
         log.info("주문 취소 처리 성공: orderId{}", orderId);
@@ -102,8 +107,13 @@ public class OrderServiceImpl implements OrderService{
     @Override
     @Transactional
     public void completedOrder(String orderId) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findByIdWithLock(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+
+        if (order.getStatus() != OrderStatus.CREATED) {
+            log.info("주문 결제 중복/충돌 무시: orderId={}, status={}", orderId, order.getStatus());
+            return;
+        }
 
         order.updateStatus(OrderStatus.PAID);
         log.info("주문 결제 성공: orderId{}", orderId);

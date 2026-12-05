@@ -30,6 +30,7 @@ public enum ErrorCode {
     PRODUCT_PRICE_INVALID(400, "상품 가격은 0보다 작을 수 없습니다"),
     TARGET_QUANTITY_INVALID(400, "목표 수량이 올바르지 않습니다"),
     ORDER_NOT_FOUND(404, "주문 정보가 없습니다"),
+    PARTICIPATION_NOT_FOUND(404, "참여 정보가 없습니다"),
     ;
 
     private final int status;
